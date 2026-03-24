@@ -300,6 +300,55 @@ PARAM_PATTERNS = {
     ),
 }
 
+URL_PATTERN = re.compile(r"https?://[^\s,;]+", re.IGNORECASE)
+
+PIPPIT_CONTROL_PATTERNS = {
+    "target_audience": [
+        re.compile(r"\btarget audience\s*(?:=|:)\s*([^.;\n]+)", re.IGNORECASE),
+        re.compile(r"\baudience\s*(?:=|:)\s*([^.;\n]+)", re.IGNORECASE),
+    ],
+    "promo_details": [
+        re.compile(r"\bpromo details?\s*(?:=|:)\s*([^.;\n]+)", re.IGNORECASE),
+        re.compile(r"\bpromotion details?\s*(?:=|:)\s*([^.;\n]+)", re.IGNORECASE),
+        re.compile(r"\bcampaign\s*(?:=|:)\s*([^.;\n]+)", re.IGNORECASE),
+    ],
+    "avatar": [
+        re.compile(r"\bavatar\s*(?:=|:)\s*([^.;\n]+)", re.IGNORECASE),
+    ],
+    "voice": [
+        re.compile(r"\bvoice(?:over)?\s*(?:=|:)\s*([^.;\n]+)", re.IGNORECASE),
+    ],
+    "language": [
+        re.compile(r"\blanguage\s*(?:=|:)\s*([^.;\n]+)", re.IGNORECASE),
+    ],
+    "video_style": [
+        re.compile(r"\bvideo style\s*(?:=|:)\s*([^.;\n]+)", re.IGNORECASE),
+    ],
+}
+
+PIPPIT_MODE_PATTERNS = {
+    "agent": re.compile(r"\bagent mode\b", re.IGNORECASE),
+    "lite": re.compile(r"\blite mode\b", re.IGNORECASE),
+    "sora_2": re.compile(r"\bsora\s*2\b", re.IGNORECASE),
+    "veo_3_1": re.compile(r"\bveo\s*3\.?1\b", re.IGNORECASE),
+}
+
+LANGUAGE_NAMES = [
+    "english",
+    "indonesian",
+    "bahasa indonesia",
+    "spanish",
+    "french",
+    "german",
+    "italian",
+    "portuguese",
+    "japanese",
+    "korean",
+    "chinese",
+    "arabic",
+    "hindi",
+]
+
 
 def normalize_text(text: str) -> str:
     text = text.replace("\u2018", "'").replace("\u2019", "'")
@@ -355,6 +404,13 @@ def sentence_case(text: str) -> str:
     if not text:
         return text
     return text[0].upper() + text[1:]
+
+
+def clean_fragment(text: str) -> str:
+    cleaned = normalize_text(text).strip(" ,.;:")
+    cleaned = re.sub(r"\b(?:with|and|for|to|of|in|on|at)\b$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = normalize_text(cleaned).strip(" ,.;:")
+    return cleaned
 
 
 def prune_overlapping_phrases(values: list[str]) -> list[str]:
@@ -427,6 +483,66 @@ class VideoPromptSystem:
         cleaned = normalize_text(cleaned)
         return params, cleaned
 
+    def _extract_pippit_controls(self, prompt: str) -> tuple[dict[str, Any], str]:
+        params: dict[str, Any] = {}
+        chars = list(prompt)
+
+        urls = URL_PATTERN.findall(prompt)
+        if urls:
+            params["input_source"] = "link"
+            params["source_urls"] = urls
+            for match in URL_PATTERN.finditer(prompt):
+                start, end = match.span()
+                for idx in range(start, end):
+                    chars[idx] = " "
+
+        for key, patterns in PIPPIT_CONTROL_PATTERNS.items():
+            for pattern in patterns:
+                match = pattern.search(prompt)
+                if not match:
+                    continue
+                params[key] = normalize_text(match.group(1).strip(" ,.;"))
+                start, end = match.span()
+                for idx in range(start, end):
+                    chars[idx] = " "
+                break
+
+        lower = prompt.lower()
+        for mode_name, pattern in PIPPIT_MODE_PATTERNS.items():
+            if pattern.search(prompt):
+                params["platform_mode"] = mode_name
+                break
+
+        if "input_source" not in params:
+            if re.search(r"\b(?:upload|image|photo|photos|media)\b", lower):
+                params["input_source"] = "media"
+            elif re.search(r"\b(?:document|pdf|doc|script)\b", lower):
+                params["input_source"] = "document"
+            else:
+                params["input_source"] = "text"
+
+        if "language" not in params:
+            for language in LANGUAGE_NAMES:
+                pattern = re.compile(rf"\bin\s+{re.escape(language)}\b", re.IGNORECASE)
+                if pattern.search(prompt):
+                    params["language"] = language
+                    break
+
+        cleaned = normalize_text("".join(chars))
+        return params, cleaned
+
+    @staticmethod
+    def _merge_params(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(base)
+        for key, value in extra.items():
+            if value is None or value == "":
+                continue
+            if key in merged and isinstance(merged[key], list) and isinstance(value, list):
+                merged[key] = unique_preserve_order(merged[key] + value)
+            else:
+                merged[key] = value
+        return merged
+
     def _extract_negative_requests(self, prompt: str) -> tuple[list[str], str]:
         patterns = [
             re.compile(r"\bwithout\s+([^.;,]+)", re.IGNORECASE),
@@ -456,7 +572,7 @@ class VideoPromptSystem:
         ]
         for pattern in preposition_patterns:
             for match in re.finditer(pattern, text, re.IGNORECASE):
-                value = match.group(0).strip(" ,.;")
+                value = clean_fragment(match.group(0))
                 if count_words(value) >= 2:
                     matches.append(value)
         matches.extend(find_terms(text, TIME_ENVIRONMENT_TERMS))
@@ -477,15 +593,15 @@ class VideoPromptSystem:
 
         action_match = self._first_action_match(working)
         if not action_match:
-            return working.strip(" ,.;"), ""
+            return clean_fragment(working), ""
 
-        subject = working[: action_match.start()].strip(" ,.;:")
-        remainder = working[action_match.start() :].strip(" ,.;:")
+        subject = clean_fragment(working[: action_match.start()])
+        remainder = clean_fragment(working[action_match.start() :])
         subject = re.sub(r"^(?:a|an|the)\s+of\s+", "", subject, flags=re.IGNORECASE)
         subject = re.sub(r"^of\s+", "", subject, flags=re.IGNORECASE)
         if not subject and split_sentences(working):
             words = split_sentences(working)[0].split()
-            subject = " ".join(words[:4]).strip()
+            subject = clean_fragment(" ".join(words[:4]))
 
         env_start = re.search(
             r"\b(?:in|at|inside|on|under|beside|near|through|across|against|within|by|along|during|beneath)\b",
@@ -493,9 +609,9 @@ class VideoPromptSystem:
             re.IGNORECASE,
         )
         if env_start:
-            action = remainder[: env_start.start()].strip(" ,.;")
+            action = clean_fragment(remainder[: env_start.start()])
         else:
-            action = remainder
+            action = clean_fragment(remainder)
         return subject, action
 
     def extract_slots(self, prompt: str) -> dict[str, Any]:
@@ -528,17 +644,23 @@ class VideoPromptSystem:
             audio = normalized
 
         return {
-            "subject": normalize_text(subject),
-            "action": normalize_text(action),
-            "environment": normalize_text(environment),
+            "subject": clean_fragment(subject),
+            "action": clean_fragment(action),
+            "environment": clean_fragment(environment),
             "camera_shot": list_to_text(camera_shot),
             "camera_motion": list_to_text(camera_motion),
-            "subject_motion": normalize_text(subject_motion),
+            "subject_motion": clean_fragment(subject_motion),
             "environment_motion": list_to_text(environment_motion_matches),
             "style": list_to_text(style),
             "lighting": list_to_text(lighting),
             "temporal": list_to_text(temporal_markers),
             "audio": audio,
+            "target_audience": "",
+            "promo_details": "",
+            "avatar": "",
+            "voice": "",
+            "language": "",
+            "input_source": "",
         }
 
     def _estimate_anchor_traits(self, subject: str) -> int:
@@ -731,6 +853,7 @@ class VideoPromptSystem:
         engine_config: dict[str, Any],
         prompt: str,
         negatives: list[str],
+        params: dict[str, Any],
     ) -> int:
         score = 4
         lower = prompt.lower()
@@ -744,6 +867,16 @@ class VideoPromptSystem:
             score -= 2
         if engine == "luma_dream_machine" and "camera" in lower and not find_terms(lower, CAMERA_MOTION_TERMS):
             score -= 1
+        if engine.startswith("pippit"):
+            if URL_PATTERN.search(prompt):
+                score -= 1
+            marketing_signal = any(
+                term in lower for term in ["product", "promo", "campaign", "shop", "launch", "sale"]
+            )
+            if marketing_signal and not (
+                params.get("target_audience") or params.get("promo_details")
+            ):
+                score -= 1
         if negatives and not self._supports_negative_prompt(engine_config):
             score -= 1
         return max(0, min(5, score))
@@ -777,7 +910,7 @@ class VideoPromptSystem:
             "internal_consistency": self._score_internal_consistency(prompt, slots),
             "parameter_hygiene": self._score_parameter_hygiene(params),
             "engine_fit": self._score_engine_fit(
-                engine, engine_config, prompt, negatives
+                engine, engine_config, prompt, negatives, params
             ),
         }
 
@@ -911,6 +1044,24 @@ class VideoPromptSystem:
                 4,
                 "Luma camera intent is present but motion phrasing is not precise.",
             )
+        if engine.startswith("pippit"):
+            marketing_signal = any(
+                term in lower for term in ["product", "promo", "campaign", "shop", "launch", "sale"]
+            )
+            if marketing_signal and not (
+                params.get("target_audience") or params.get("promo_details")
+            ):
+                add_penalty(
+                    "pippit_metadata_missing",
+                    4,
+                    "Pippit marketing workflows work better when audience or promo context is explicit.",
+                )
+            if URL_PATTERN.search(prompt):
+                add_penalty(
+                    "pippit_link_left_in_prompt",
+                    4,
+                    "Pippit source URLs should be moved into params instead of staying in the prose prompt.",
+                )
 
         return penalties
 
@@ -1046,8 +1197,15 @@ class VideoPromptSystem:
         param_candidates, prompt_wo_params = self._extract_param_candidates(
             normalized_prompt
         )
+        if canonical_engine.startswith("pippit"):
+            pippit_params, prompt_wo_params = self._extract_pippit_controls(prompt_wo_params)
+            param_candidates = self._merge_params(param_candidates, pippit_params)
         negatives, prompt_wo_negatives = self._extract_negative_requests(prompt_wo_params)
         slots = self.extract_slots(prompt_wo_negatives)
+        if canonical_engine.startswith("pippit"):
+            for key in ["target_audience", "promo_details", "avatar", "voice", "language", "input_source"]:
+                if key in param_candidates:
+                    slots[key] = param_candidates[key]
         dimension_scores = self._dimension_scores(
             prompt_wo_negatives,
             slots,
@@ -1282,6 +1440,9 @@ class VideoPromptSystem:
                 ordered.append(sentence_case(slots["camera_motion"]) + ".")
             return " ".join(item.strip() for item in ordered if item).strip()
 
+        if engine.startswith("pippit"):
+            return self._generic_assemble(slots)
+
         return self._generic_assemble(slots)
 
     def optimize(self, prompt: str, engine: str | None = None) -> dict[str, Any]:
@@ -1289,9 +1450,16 @@ class VideoPromptSystem:
         engine_config = self.get_engine_config(canonical_engine)
         normalized_prompt = normalize_text(prompt)
         params, prompt_wo_params = self._extract_param_candidates(normalized_prompt)
+        if canonical_engine.startswith("pippit"):
+            pippit_params, prompt_wo_params = self._extract_pippit_controls(prompt_wo_params)
+            params = self._merge_params(params, pippit_params)
         prompt_no_lead, removed_text = self._remove_conversational_lead(prompt_wo_params)
         negatives, prompt_wo_negatives = self._extract_negative_requests(prompt_no_lead)
         slots = self.extract_slots(prompt_wo_negatives)
+        if canonical_engine.startswith("pippit"):
+            for key in ["target_audience", "promo_details", "avatar", "voice", "language", "input_source"]:
+                if key in params:
+                    slots[key] = params[key]
         warnings: list[str] = []
         applied_rules: list[str] = []
 
@@ -1299,9 +1467,20 @@ class VideoPromptSystem:
             applied_rules.append("remove_politeness")
         if params:
             applied_rules.append("externalize_params")
+        if canonical_engine.startswith("pippit"):
+            applied_rules.append("externalize_pippit_controls")
         if negatives:
             applied_rules.append("normalize_negatives")
         self._apply_negative_rewrites(negatives, engine_config, params, slots, warnings)
+
+        if canonical_engine == "pippit_agent" and "platform_mode" not in params:
+            params["platform_mode"] = "agent"
+        elif canonical_engine == "pippit_lite" and "platform_mode" not in params:
+            params["platform_mode"] = "lite"
+        elif canonical_engine == "pippit_sora2" and "platform_mode" not in params:
+            params["platform_mode"] = "sora_2"
+        elif canonical_engine == "pippit_veo31" and "platform_mode" not in params:
+            params["platform_mode"] = "veo_3_1"
 
         audit_before = self.audit(prompt, canonical_engine)
         strategy = audit_before["rewrite_strategy"]
@@ -1375,6 +1554,23 @@ class VideoPromptSystem:
             }
             and value
         }
+
+        if canonical_engine.startswith("pippit"):
+            lower_original = normalized_prompt.lower()
+            marketing_signal = any(
+                term in lower_original
+                for term in ["product", "promo", "campaign", "shop", "launch", "sale"]
+            )
+            if marketing_signal and not (
+                params.get("target_audience") or params.get("promo_details")
+            ):
+                warnings.append(
+                    "Pippit workflows usually benefit from explicit target audience or promo details in separate platform controls."
+                )
+            if params.get("source_urls"):
+                warnings.append(
+                    "Source URLs were moved to params for Pippit. Keep the prompt body focused on visual intent."
+                )
 
         if canonical_engine == "adobe_firefly":
             limits = engine_config.get("hard_or_safe_limits", {})

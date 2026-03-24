@@ -16,6 +16,13 @@ Current engine coverage:
 - Runway
 - Adobe Firefly
 - Luma Dream Machine
+- Pippit.ai
+
+Pippit note:
+
+- `Pippit.ai` is modeled here as a platform/orchestration layer rather than a single rendering engine.
+- The repo supports `pippit`, `pippit_sora2`, `pippit_veo31`, `pippit_lite`, and `pippit_agent`.
+- This modeling is based on current official Pippit product pages and help-center material that expose `Sora 2`, `Veo 3.1`, `Lite mode`, `Agent mode`, product-link workflows, and metadata controls such as `target audience`, `promo details`, `avatar`, `voice`, and `language`.
 
 ## Repository Structure
 
@@ -61,6 +68,12 @@ Optimize a prompt:
 
 ```bash
 python video_prompt_system.py optimize --engine veo --prompt "A wide shot of a lone courier running through a rain-soaked market at dusk, no crowds, seed 42."
+```
+
+Optimize a Pippit workflow prompt:
+
+```bash
+python video_prompt_system.py optimize --engine pippit --prompt "Create a product promo for a skincare serum glowing on a glass pedestal at dawn. Target audience: Gen Z skincare shoppers. Promo details: new launch, 20% off. Avatar: female creator. Voice: upbeat female voice. Language: Indonesian. https://example.com/product"
 ```
 
 Use a file as input:
