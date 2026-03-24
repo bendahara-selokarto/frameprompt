@@ -1,0 +1,789 @@
+version: "1.0"
+name: "video_prompt_auditor_optimizer_ruleset"
+scope: "cross-platform video generation"
+maintained_from:
+  research_file: "D:\\prompt-generator\\video-prompt-research.md"
+  scoring_rubric_file: "D:\\prompt-generator\\video-prompt-scoring-rubric.md"
+
+design_principles:
+  - "Audit semantic core before style polish."
+  - "Prefer one primary action per clip."
+  - "Separate prose prompt content from parameterized controls."
+  - "Use engine-specific adapters only after generic normalization."
+  - "Return explainable findings, not just a score."
+
+agentic_flow:
+  actors:
+    user:
+      role: "Provides prompt intent, target engine, constraints, and approval for expensive renders."
+    codex:
+      role: "Primary orchestrator that interprets intent, runs audit/optimization, decides next actions, and prepares final prompt packages."
+    ruleset_engine:
+      role: "Deterministic policy layer for scoring, penalties, rewrite priorities, and engine-specific constraints."
+    mcp_optional:
+      role: "External context layer for live docs, asset metadata, render history, policy rules, or shot memory when available."
+  stages:
+    - id: "intake"
+      owner: "codex"
+      goal: "Parse the user request into prompt, engine, params, and workflow intent."
+      outputs:
+        - "raw_prompt"
+        - "target_engine"
+        - "user_constraints"
+    - id: "context_enrichment"
+      owner: "mcp_optional"
+      goal: "Inject external context only when it materially improves decisions."
+      optional: true
+      outputs:
+        - "doc_constraints"
+        - "asset_metadata"
+        - "render_history"
+        - "style_memory"
+    - id: "normalization"
+      owner: "codex"
+      goal: "Remove conversational noise, externalize params, and extract canonical slots."
+      outputs:
+        - "normalized_prompt"
+        - "slot_candidates"
+        - "param_candidates"
+    - id: "audit"
+      owner: "ruleset_engine"
+      goal: "Score prompt quality, identify penalties, and classify failure mode."
+      outputs:
+        - "score"
+        - "status"
+        - "priority_fixes"
+        - "rewrite_strategy"
+    - id: "decision"
+      owner: "codex"
+      goal: "Choose whether to block, draft, optimize, or hand off for render."
+      outputs:
+        - "workflow_decision"
+    - id: "optimization"
+      owner: "codex"
+      goal: "Apply deterministic rewrite rules, engine adapter rules, and compression policy."
+      outputs:
+        - "optimized_prompt"
+        - "optimized_params"
+        - "applied_rules"
+    - id: "verification"
+      owner: "ruleset_engine"
+      goal: "Re-audit the optimized prompt and compare before/after quality."
+      outputs:
+        - "audit_before"
+        - "audit_after"
+    - id: "handoff"
+      owner: "codex"
+      goal: "Return final prompt package with warnings, rationale, and next-step recommendation."
+      outputs:
+        - "render_ready_prompt"
+        - "warnings"
+        - "next_actions"
+
+mcp_integration:
+  enabled_by_default: false
+  purpose: "Optional context augmentation for agentic workflows; not required for deterministic local audit/optimization."
+  recommended_servers:
+    docs:
+      use_when:
+        - "Engine documentation may have changed."
+        - "The user asks for latest platform behavior."
+      outputs:
+        - "live_engine_constraints"
+        - "feature_support_matrix"
+    asset_registry:
+      use_when:
+        - "Prompt references existing characters, shots, or style assets."
+      outputs:
+        - "asset_ids"
+        - "reference_media_metadata"
+    render_history:
+      use_when:
+        - "The system needs to learn from prior failed or successful generations."
+      outputs:
+        - "failure_patterns"
+        - "best_known_prompt_variants"
+    policy_memory:
+      use_when:
+        - "The organization has custom brand, safety, or production rules."
+      outputs:
+        - "policy_constraints"
+    sequence_memory:
+      use_when:
+        - "The prompt belongs to a multi-shot sequence that needs continuity."
+      outputs:
+        - "continuity_constraints"
+        - "sequence_context"
+  codex_usage_policy:
+    - "Codex should request MCP context only when the missing context changes the decision or output quality materially."
+    - "Codex should prefer deterministic local rules first, then add MCP context selectively."
+    - "If MCP is unavailable, Codex should continue with local audit/optimization and mark external-context limitations explicitly."
+
+canonical_prompt_schema:
+  slots:
+    subject:
+      required: true
+      priority: 1
+      description: "Primary subject with anchor traits that stabilize identity."
+    action:
+      required: true
+      priority: 1
+      description: "One dominant visual action suitable for the clip duration."
+    environment:
+      required: false
+      priority: 2
+      description: "Location, time, weather, props, or ambience."
+    camera_shot:
+      required: false
+      priority: 2
+      description: "Framing, angle, lens, or shot type."
+    camera_motion:
+      required: false
+      priority: 2
+      description: "Pan, tilt, orbit, dolly, handheld, push-in, pull-out."
+    subject_motion:
+      required: false
+      priority: 2
+      description: "Movement or behavior of the subject."
+    environment_motion:
+      required: false
+      priority: 3
+      description: "Wind, rain, crowds, dust, foliage, smoke, or ambient motion."
+    style:
+      required: false
+      priority: 3
+      description: "Medium, realism level, aesthetic, finish, or grade."
+    lighting:
+      required: false
+      priority: 3
+      description: "Quality of light, time-of-day, palette, direction, mood."
+    temporal:
+      required: false
+      priority: 3
+      description: "Pacing, beats, or sequence timing."
+    audio:
+      required: false
+      priority: 4
+      description: "Speech or sound cues when the engine supports it."
+    negative:
+      required: false
+      priority: 4
+      description: "Explicit exclusion list for engines that support negative prompts."
+    params:
+      required: false
+      priority: 4
+      description: "Resolution, duration, aspect ratio, seed, sample count, references."
+
+global_lexical_signals:
+  conversational_markers:
+    - "please"
+    - "can you"
+    - "show me"
+    - "i want"
+    - "make it"
+    - "generate"
+  abstract_markers:
+    - "beautiful"
+    - "interesting"
+    - "cool"
+    - "awesome"
+    - "epic"
+    - "cinematic"
+  negative_markers:
+    - "no "
+    - "don't "
+    - "do not "
+    - "without "
+    - "avoid "
+  multi_event_markers:
+    - "then"
+    - "after that"
+    - "while also"
+    - "suddenly"
+    - "meanwhile"
+    - "before"
+    - "finally"
+
+auditor:
+  preprocessing:
+    - id: "trim_whitespace"
+      action: "collapse duplicate whitespace and normalize line breaks"
+    - id: "normalize_quotes"
+      action: "convert smart quotes to standard quotes"
+    - id: "normalize_case"
+      action: "preserve original prompt but create lowercased analysis view"
+    - id: "extract_candidate_params"
+      action: "detect duration, resolution, aspect ratio, seed, sample count, and move to param candidates"
+    - id: "detect_engine"
+      action: "use explicit user target first; otherwise default to generic"
+
+  scoring:
+    scale: "0-5 per dimension"
+    formula:
+      weighted_score: "sum((score / 5) * weight)"
+      final_score: "clamp(weighted_score - penalties + bonuses, 0, 100)"
+    status_thresholds:
+      fail: [0, 49]
+      needs_revision: [50, 69]
+      good: [70, 84]
+      strong: [85, 92]
+      production_ready: [93, 100]
+    gating_rules:
+      - id: "gate_subject"
+        if: "subject_clarity <= 1"
+        status_cap: "needs_revision"
+      - id: "gate_action"
+        if: "action_clarity <= 1"
+        status_cap: "needs_revision"
+      - id: "gate_consistency"
+        if: "internal_consistency <= 1"
+        force_status: "fail"
+      - id: "gate_duration"
+        if: "durational_fit <= 1"
+        status_cap: "needs_revision"
+
+  dimensions:
+    subject_clarity:
+      weight: 14
+      description: "Primary subject is explicit, specific, and identity-stable."
+      low_score_signals:
+        - "No named or visually describable subject."
+        - "Subject is generic, plural, or changing."
+      high_score_signals:
+        - "One primary subject."
+        - "Two to four anchor traits."
+    action_clarity:
+      weight: 14
+      description: "Dominant action is visible, concrete, and not abstract."
+      low_score_signals:
+        - "Action is conceptual or emotional only."
+        - "Multiple primary actions compete in one clip."
+      high_score_signals:
+        - "One visual action."
+        - "Optional pacing or beat markers."
+    environment_context:
+      weight: 8
+      description: "Scene context supports readability and mood."
+      low_score_signals:
+        - "No location or atmosphere."
+        - "Environment is too generic."
+      high_score_signals:
+        - "Location, time, weather, or ambience is clear."
+    durational_fit:
+      weight: 10
+      description: "Requested scene complexity matches clip length."
+      low_score_signals:
+        - "Too many events for one shot."
+        - "Transformation arc too large for short duration."
+      high_score_signals:
+        - "One clip, one dominant beat."
+        - "Any sequence is compact and plausible."
+    camera_definition:
+      weight: 10
+      description: "Shot grammar is specific enough to guide framing."
+      low_score_signals:
+        - "Only generic words like cinematic."
+        - "No framing, angle, or camera cues."
+      high_score_signals:
+        - "Shot type or lens or angle is present."
+        - "Camera move is present when important."
+    motion_definition:
+      weight: 10
+      description: "Subject, camera, and ambience motion are disentangled."
+      low_score_signals:
+        - "Motion is implied but not specified."
+        - "Camera motion and subject motion are fused."
+      high_score_signals:
+        - "Subject motion is explicit."
+        - "Camera motion is explicit."
+    style_definition:
+      weight: 8
+      description: "Look is actionable rather than vague."
+      low_score_signals:
+        - "Only generic style adjectives."
+        - "No medium, realism level, or aesthetic cues."
+      high_score_signals:
+        - "Style is concrete and scene-compatible."
+    lighting_definition:
+      weight: 6
+      description: "Light quality and palette clarify mood and visibility."
+      low_score_signals:
+        - "Lighting omitted."
+        - "Time-of-day only, no light character."
+      high_score_signals:
+        - "Light direction, quality, or palette specified."
+    internal_consistency:
+      weight: 10
+      description: "Prompt constraints do not conflict."
+      low_score_signals:
+        - "Contradictory style, lighting, motion, or scene logic."
+        - "Redundant or competing modifiers."
+      high_score_signals:
+        - "All details reinforce the same shot."
+    parameter_hygiene:
+      weight: 4
+      description: "Prompt prose contains semantics; technical controls move to params."
+      low_score_signals:
+        - "Duration, resolution, aspect ratio, or seed embedded in prose."
+      high_score_signals:
+        - "Prompt prose is visual; params are externalized."
+    engine_fit:
+      weight: 6
+      description: "Prompt shape matches the target engine behavior."
+      low_score_signals:
+        - "Prompt format fights engine guidance."
+        - "Uses unsupported features or patterns."
+      high_score_signals:
+        - "Prompt uses engine-native strengths and avoids known anti-patterns."
+
+  penalties:
+    - id: "multiple_primary_actions"
+      value: 8
+      trigger: "more than one primary action without shot separation"
+    - id: "too_many_temporal_events"
+      value: 10
+      trigger: "more than three major temporal events in one clip"
+    - id: "abstract_prompting"
+      value: 8
+      trigger: "abstract_markers dominate without concrete visuals"
+    - id: "style_lighting_conflict"
+      value: 6
+      trigger: "style and lighting imply contradictory aesthetics or visibility"
+    - id: "motion_layers_not_separated"
+      value: 6
+      trigger: "camera motion and subject motion are not clearly separated"
+    - id: "too_many_primary_subjects"
+      value: 6
+      trigger: "scene depends on too many equal-priority subjects"
+    - id: "unsupported_negative_phrasing"
+      value: 6
+      trigger: "negative phrasing used on engines that do not support negative prompts"
+    - id: "ornamental_overload"
+      value: 4
+      trigger: "many decorative details with low semantic impact"
+    - id: "parameter_leakage"
+      value: 4
+      trigger: "duration, resolution, aspect ratio, or seed forced into prose"
+    - id: "command_or_conversation_style"
+      value: 6
+      trigger: "prompt sounds like a request to a person, not a visual brief"
+
+  bonuses:
+    max_total_bonus: 6
+    items:
+      - id: "subject_anchor_traits"
+        value: 2
+        trigger: "subject has stable anchor traits"
+      - id: "action_beats"
+        value: 2
+        trigger: "action has explicit pacing or beat structure"
+      - id: "useful_camera_grammar"
+        value: 2
+        trigger: "camera grammar is relevant and restrained"
+      - id: "motion_layer_separation"
+        value: 2
+        trigger: "subject, camera, and environment motion are distinct"
+      - id: "native_engine_feature_usage"
+        value: 2
+        trigger: "prompt correctly leverages engine-native controls or features"
+
+  priority_diagnosis:
+    priority_1:
+      when_any:
+        - "subject_clarity <= 2"
+        - "action_clarity <= 2"
+        - "internal_consistency <= 2"
+        - "durational_fit <= 2"
+      actions:
+        - "rewrite semantic core"
+        - "reduce action density"
+        - "choose one primary subject"
+        - "split into multiple shots if needed"
+    priority_2:
+      when_any:
+        - "camera_definition <= 2"
+        - "motion_definition <= 2"
+        - "environment_context <= 2"
+      actions:
+        - "add framing or angle"
+        - "separate camera motion from subject motion"
+        - "add location, time, weather, or ambience"
+    priority_3:
+      when_any:
+        - "style_definition <= 2"
+        - "lighting_definition <= 2"
+        - "parameter_hygiene <= 2"
+      actions:
+        - "clarify look and medium"
+        - "clarify quality of light and palette"
+        - "move technical controls to params"
+
+  output_contract:
+    required_fields:
+      - "engine"
+      - "score"
+      - "status"
+      - "dimension_scores"
+      - "penalties"
+      - "bonuses"
+      - "priority_fixes"
+      - "rewrite_strategy"
+      - "normalized_prompt"
+      - "param_candidates"
+
+optimizer:
+  execution_order:
+    - "normalize_text"
+    - "extract_slots"
+    - "detect_issues"
+    - "apply_priority_repairs"
+    - "compress_nonessential_text"
+    - "apply_engine_adapter"
+    - "emit_prompt_and_params"
+
+  normalization_rules:
+    - id: "remove_politeness"
+      when: "conversational_markers detected"
+      action: "strip request-style phrasing and keep only visual intent"
+    - id: "collapse_redundancy"
+      when: "repeated adjectives or synonyms do not add constraints"
+      action: "keep the most specific phrase only"
+    - id: "normalize_negatives"
+      when: "negative_markers detected"
+      action: "convert to positive phrasing unless target engine supports negative prompts"
+    - id: "externalize_params"
+      when: "duration, resolution, aspect ratio, seed, sample count, references appear in prose"
+      action: "move them to param_candidates and remove from prompt body"
+
+  rewrite_rules:
+    - id: "strengthen_subject"
+      trigger: "subject_clarity <= 2"
+      action: "rewrite subject as one clear noun phrase with 2-4 anchor traits"
+    - id: "strengthen_action"
+      trigger: "action_clarity <= 2"
+      action: "replace abstract verbs with one concrete visible action"
+    - id: "add_environment"
+      trigger: "environment_context <= 2"
+      action: "add location, time, weather, or atmosphere in one compact phrase"
+    - id: "add_camera"
+      trigger: "camera_definition <= 2"
+      action: "add shot type, angle, or lens only if it improves readability"
+    - id: "separate_motion_layers"
+      trigger: "motion_definition <= 2"
+      action: "split motion into subject motion, camera motion, and ambient motion"
+    - id: "clarify_style"
+      trigger: "style_definition <= 2"
+      action: "replace generic style words with one medium and one concrete aesthetic cue"
+    - id: "clarify_lighting"
+      trigger: "lighting_definition <= 2"
+      action: "add time-of-day plus light quality or palette"
+    - id: "split_multievent_prompt"
+      trigger: "too_many_temporal_events or multiple_primary_actions"
+      action: "convert one prompt into shot_list with one dominant beat per shot"
+    - id: "resolve_conflicts"
+      trigger: "internal_consistency <= 2"
+      action: "remove weaker or contradictory constraints first"
+    - id: "compress_ornamental_details"
+      trigger: "ornamental_overload"
+      action: "keep details that change composition, identity, or mood; remove the rest"
+    - id: "convert_command_to_description"
+      trigger: "command_or_conversation_style"
+      action: "rewrite as direct scene description"
+
+  compression_rules:
+    keep_first:
+      - "subject"
+      - "action"
+      - "camera_shot"
+      - "camera_motion"
+      - "environment"
+      - "style"
+      - "lighting"
+    drop_first:
+      - "politeness"
+      - "meta-instructions"
+      - "repeated synonyms"
+      - "ornamental details with no visual leverage"
+      - "technical params inside prose"
+    policy: "Preserve semantic core first, then cinematic readability, then aesthetic texture."
+
+  issue_to_strategy:
+    subject_missing:
+      rewrite_strategy: "rebuild_subject_first"
+      steps:
+        - "choose one primary subject"
+        - "add anchor traits"
+        - "remove equal-priority competing subjects"
+    action_overloaded:
+      rewrite_strategy: "single_action_reduction"
+      steps:
+        - "keep one dominant action"
+        - "move remaining events to shot_list or remove"
+    duration_mismatch:
+      rewrite_strategy: "simplify_for_clip_length"
+      steps:
+        - "shorten sequence"
+        - "reduce transformations"
+        - "prefer one beat over a full narrative arc"
+    motion_unclear:
+      rewrite_strategy: "split_motion_layers"
+      steps:
+        - "write subject motion"
+        - "write camera motion"
+        - "write optional ambient motion"
+    style_vague:
+      rewrite_strategy: "visualize_style"
+      steps:
+        - "replace generic style labels"
+        - "add medium or realism level"
+        - "add one concrete aesthetic cue"
+    parameter_misuse:
+      rewrite_strategy: "move_params_out_of_prompt"
+      steps:
+        - "extract param candidates"
+        - "remove from prose"
+        - "retain only visual intent"
+
+  prompt_assembly:
+    generic_template: "[camera_shot] of [subject] [action] in [environment]. [camera_motion]. [style]. [lighting]. [optional environment_motion]."
+    assembly_order:
+      - "camera_shot"
+      - "subject"
+      - "action"
+      - "environment"
+      - "camera_motion"
+      - "style"
+      - "lighting"
+      - "environment_motion"
+      - "audio"
+    formatting_rules:
+      - "Prefer compact clauses over long conversational sentences."
+      - "Do not repeat the same visual idea in multiple synonyms."
+      - "Use multi-line blocks only when the engine benefits from shot separation."
+
+  output_contract:
+    required_fields:
+      - "optimized_prompt"
+      - "engine"
+      - "params"
+      - "removed_text"
+      - "retained_core"
+      - "applied_rules"
+      - "rewrite_strategy"
+      - "warnings"
+
+engines:
+  generic:
+    order_sensitivity: "medium"
+    prompt_style: "direct visual description"
+    preferred_structure:
+      - "subject"
+      - "action"
+      - "environment"
+      - "camera"
+      - "style"
+      - "lighting"
+      - "motion"
+    unsupported_patterns:
+      - "purely abstract briefs"
+      - "too many major events in one short clip"
+    param_channels:
+      prose_avoid:
+        - "resolution"
+        - "duration"
+        - "aspect_ratio"
+        - "seed"
+        - "sample_count"
+
+  openai_sora:
+    aliases:
+      - "sora"
+      - "openai_sora"
+    order_sensitivity: "medium_low"
+    prompt_style: "cinematography-forward"
+    preferred_format: "scene block plus cinematography plus action beats"
+    supported_features:
+      - "input_reference"
+      - "characters"
+      - "edits"
+      - "extensions"
+    unsupported_or_undocumented_public_features:
+      - "negative_prompt"
+      - "seed"
+    scoring_overrides:
+      camera_definition: 12
+      motion_definition: 11
+      style_definition: 9
+      parameter_hygiene: 3
+      environment_context: 7
+    optimizer_overrides:
+      - "Prefer multi-line shot blocks when the scene has multiple beats."
+      - "For edit workflows, change one thing at a time."
+      - "For failed generations, freeze camera and simplify action first."
+    engine_penalties:
+      - id: "unblocked_multishot_sora"
+        value: 6
+        trigger: "multiple shots implied but not separated into blocks"
+    preferred_template: |
+      [Scene description]
+
+      Cinematography:
+      [Framing/angle/lens/mood]
+
+      Actions:
+      - [Beat 1]
+      - [Beat 2]
+      - [Beat 3]
+
+  google_veo:
+    aliases:
+      - "veo"
+      - "veo2"
+      - "veo3"
+      - "google_veo"
+    order_sensitivity: "low_when_rewriter_enabled"
+    prompt_style: "anatomy-driven with optional prompt enhancement"
+    preferred_format: "camera + subject + action + scene + optics + style + temporal + audio"
+    supported_features:
+      - "negative_prompt"
+      - "seed"
+      - "audio_prompting_on_supported_versions"
+      - "prompt_enhancement"
+    optimizer_overrides:
+      - "If target model supports prompt enhancement, preserve semantic coverage over literal phrasing."
+      - "Convert negatives into explicit exclusion lists."
+      - "Write speech as Speaker says: text without quotation marks."
+    scoring_overrides:
+      engine_fit: 9
+      camera_definition: 11
+      style_definition: 7
+    engine_penalties:
+      - id: "veo_negative_style_mismatch"
+        value: 4
+        trigger: "negative prompt expressed as no/don't sentences instead of exclusion list"
+    preferred_template: "[camera_shot] of [subject] [action] in [environment]. [lens_or_optics]. [style]. [lighting]. [temporal]. [audio]."
+
+  runway:
+    aliases:
+      - "runway"
+      - "runway_gen3"
+      - "runway_gen4"
+    order_sensitivity: "low"
+    prompt_style: "visual description plus motion description"
+    preferred_format: "camera shot of subject action in environment plus motion details"
+    supported_features:
+      - "timestamp_prompting"
+      - "image_to_video_motion_focused_prompting"
+    unsupported_or_discouraged:
+      - "negative_prompt_for_gen3_alpha"
+      - "conversational_style"
+      - "command_style"
+    scoring_overrides:
+      motion_definition: 13
+      internal_consistency: 11
+      camera_definition: 9
+    optimizer_overrides:
+      - "Start simple and add detail gradually."
+      - "Treat the prompt as what is visible and how it moves."
+      - "For image-to-video, describe motion rather than re-describing the source image."
+    engine_penalties:
+      - id: "runway_conversational"
+        value: 8
+        trigger: "prompt reads like a command or conversation"
+    preferred_template: "[camera_shot] shot of [subject] [action] in [environment]. [motion details]. [style and lighting]."
+
+  adobe_firefly:
+    aliases:
+      - "firefly"
+      - "adobe_firefly"
+    order_sensitivity: "medium"
+    prompt_style: "structured scene semantics with strong UI assist"
+    preferred_format: "shot plus character plus action plus location plus aesthetic"
+    supported_features:
+      - "enhance_prompt"
+      - "style_presets"
+      - "seed"
+      - "composition_reference_video"
+      - "shot_size_ui"
+      - "camera_angle_ui"
+      - "camera_motion_ui"
+    hard_or_safe_limits:
+      min_words: 8
+      safe_max_characters: 1800
+      recommended_max_subjects: 4
+    scoring_overrides:
+      parameter_hygiene: 8
+      camera_definition: 11
+      internal_consistency: 8
+    optimizer_overrides:
+      - "Prefer moving camera/style controls to UI fields when available."
+      - "Use the prompt for scene semantics and aesthetic intent."
+      - "Keep subject count under the recommended ceiling."
+    engine_penalties:
+      - id: "firefly_subject_overload"
+        value: 8
+        trigger: "more than four subjects are central to the shot"
+    preferred_template: "[camera_shot] [subject] [action] in [environment], [style], [lighting]."
+
+  luma_dream_machine:
+    aliases:
+      - "luma"
+      - "dream_machine"
+      - "luma_dream_machine"
+    order_sensitivity: "medium_low"
+    prompt_style: "natural language with board-context awareness"
+    preferred_format: "natural scene sentence plus style plus lighting plus camera motion"
+    supported_features:
+      - "styles"
+      - "character_reference"
+      - "visual_reference"
+      - "camera_motion"
+      - "extend"
+      - "loop"
+    hard_or_safe_limits:
+      min_characters: 3
+      max_characters: 5000
+    scoring_overrides:
+      engine_fit: 8
+      style_definition: 9
+      parameter_hygiene: 3
+    optimizer_overrides:
+      - "Use exact supported camera motion phrasing when motion precision matters."
+      - "Allow shorter prompts on later iterations if board context already carries scene identity."
+      - "If extending, omit repeated context unless it needs to change."
+    engine_penalties:
+      - id: "luma_motion_phrase_mismatch"
+        value: 4
+        trigger: "precision camera intent present but phrasing is loose or unsupported"
+    preferred_template: "[subject] [action] in [environment]. [style]. [lighting]. [camera_motion]."
+
+render_policy:
+  thresholds:
+    block_render_below: 50
+    draft_only_below: 70
+    exploratory_ok_from: 70
+    high_value_ok_from: 85
+    production_candidate_from: 93
+  recommendations:
+    - "Use score >= 70 for exploratory renders."
+    - "Use score >= 85 for expensive renders."
+    - "For multi-shot sequences, score each shot separately and add a sequence-level continuity check."
+
+sequence_policy:
+  when_to_split:
+    - "more than one primary action"
+    - "more than three major temporal events"
+    - "subject identity changes mid-clip"
+    - "camera grammar changes dramatically within one short prompt"
+  sequence_level_checks:
+    - "subject continuity"
+    - "style continuity"
+    - "lighting continuity"
+    - "camera continuity"
+    - "param continuity"
+
+implementation_notes:
+  - "The auditor should evaluate both raw prompt text and extracted structured slots."
+  - "The optimizer should prefer deterministic transforms before generative rewriting."
+  - "Penalty explanations should be returned verbatim to support UI feedback."
+  - "Engine adapters should run after generic cleanup, not before."
