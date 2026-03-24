@@ -1,4 +1,4 @@
-# Prompt Generator
+# FramePrompt
 
 Local-first research, ruleset, and CLI tooling for auditing and optimizing AI video generation prompts across multiple platforms.
 
