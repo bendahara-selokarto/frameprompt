@@ -7,7 +7,7 @@ Local-first research, ruleset, and CLI tooling for auditing and optimizing AI vi
 - cross-platform research on video prompt behavior
 - a scoring rubric for prompt quality
 - a machine-readable auditor/optimizer ruleset
-- a Python CLI that can `audit`, `optimize`, and expose system `flow`
+- a Python CLI that can `audit`, `optimize`, `compose`, and expose system `flow`
 
 Current engine coverage:
 
@@ -27,7 +27,7 @@ Pippit note:
 ## Repository Structure
 
 - `video_prompt_system.py`
-  CLI entry point for audit, optimize, and flow inspection
+  CLI entry point for audit, optimize, compose, and flow inspection
 - `video-prompt-auditor-optimizer-ruleset.yaml`
   deterministic rules for scoring, penalties, rewrite strategy, engine adapters, Codex flow, and optional MCP usage
 - `video-prompt-research.md`
@@ -40,6 +40,8 @@ Pippit note:
   GitHub Actions validation pipeline for syntax and unit tests
 - `docs/pipeline.md`
   human-readable CI pipeline documentation and local parity commands
+- `docs/pippit-examples.md`
+  ready-to-run examples for Pippit workflows and modes
 - `AGENT.md`
   operational guidance for Codex and other agents working in this repository
 
@@ -74,6 +76,28 @@ Optimize a prompt:
 python video_prompt_system.py optimize --engine veo --prompt "A wide shot of a lone courier running through a rain-soaked market at dusk, no crowds, seed 42."
 ```
 
+The `optimize` command now prints a ready-to-use prompt string by default. Add `--format json` when you need the full structured payload.
+
+Compose a prompt interactively from components:
+
+```bash
+python video_prompt_system.py compose --engine runway
+```
+
+Use `compose --prompt` to preload an existing prompt, keep detected values with `Enter`, and type `-` to clear an optional field:
+
+```bash
+python video_prompt_system.py compose --engine runway --prompt "A woman smiling before sunrise."
+```
+
+Write the optimized prompt straight to a file:
+
+```bash
+python video_prompt_system.py optimize --engine veo --prompt "A wide shot of a lone courier running through a rain-soaked market at dusk, no crowds, seed 42." --output optimized-prompt.txt
+```
+
+`audit`, `flow`, and `compose` also accept `--output` when you want the rendered result written directly to disk.
+
 Optimize a Pippit workflow prompt:
 
 ```bash
@@ -85,6 +109,16 @@ Use a file as input:
 ```bash
 python video_prompt_system.py audit --engine sora --prompt-file prompt.txt
 ```
+
+## Pippit Examples
+
+See [docs/pippit-examples.md](docs/pippit-examples.md) for ready-to-run examples covering:
+
+- `pippit`
+- `pippit_sora2`
+- `pippit_veo31`
+- `pippit_lite`
+- `pippit_agent`
 
 ## Output Shape
 
@@ -99,7 +133,9 @@ python video_prompt_system.py audit --engine sora --prompt-file prompt.txt
 - `rewrite_strategy`
 - `slots`
 
-`optimize` returns:
+`optimize` prints the optimized prompt text by default so it can be pasted directly into a video tool.
+
+Use `--format json` when you want the structured optimize payload:
 
 - `optimized_prompt`
 - `params`
@@ -107,6 +143,18 @@ python video_prompt_system.py audit --engine sora --prompt-file prompt.txt
 - `warnings`
 - `audit_before`
 - `audit_after`
+
+Add `--output some-file.txt` to write the result to disk instead of stdout. For `audit` and `flow`, the file contains JSON output.
+
+`compose` prints the assembled prompt text by default so it can be pasted directly into a video tool.
+
+Use `--format json` when you want the structured compose payload:
+
+- `prompt`
+- `engine`
+- `slots`
+- `params`
+- `audit`
 
 `flow` returns:
 
@@ -120,7 +168,7 @@ python video_prompt_system.py audit --engine sora --prompt-file prompt.txt
 Run the same checks used by CI:
 
 ```bash
-python -m py_compile video_prompt_system.py tests/test_video_prompt_system.py
+python -m py_compile video_prompt_system.py tests/test_video_prompt_system.py tests/test_cli_output.py tests/test_cli_compose.py
 python -m unittest discover -s tests -v
 ```
 
@@ -138,7 +186,7 @@ Current CI behavior:
 
 - tests Python `3.12` and `3.13`
 - installs dependencies from `requirements.txt`
-- compiles the main module and test module with `py_compile`
+- compiles the main module and CLI test modules with `py_compile`
 - runs the unit suite with `unittest`
 
 Pipeline details and local parity guidance are documented in [docs/pipeline.md](docs/pipeline.md).

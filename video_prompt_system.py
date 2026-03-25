@@ -5,7 +5,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import yaml
 
@@ -358,6 +358,51 @@ PIPPIT_SLOT_KEYS = [
     "input_source",
 ]
 
+COMPOSE_BASE_FIELDS = [
+    "subject",
+    "action",
+    "environment",
+    "camera_shot",
+    "camera_motion",
+    "style",
+    "lighting",
+    "environment_motion",
+]
+
+COMPOSE_VEO_FIELDS = [
+    "temporal",
+    "audio",
+]
+
+COMPOSE_PIPPIT_FIELDS = [
+    "target_audience",
+    "promo_details",
+    "avatar",
+    "voice",
+    "language",
+]
+
+COMPOSE_REQUIRED_FIELDS = {"subject", "action"}
+
+COMPOSE_FIELD_LABELS = {
+    "subject": "Subject",
+    "action": "Action",
+    "environment": "Environment",
+    "camera_shot": "Camera shot",
+    "camera_motion": "Camera motion",
+    "style": "Style",
+    "lighting": "Lighting",
+    "environment_motion": "Ambient motion",
+    "temporal": "Temporal beats",
+    "audio": "Audio",
+    "target_audience": "Target audience",
+    "promo_details": "Promo details",
+    "avatar": "Avatar",
+    "voice": "Voice",
+    "language": "Language",
+    "source_url": "Source URL",
+}
+
 TEMPORAL_ENVIRONMENT_PATTERN = re.compile(
     r"\b(?:before|after)\s+(?:sunrise|sunset|dawn|dusk|noon|midnight)\b",
     re.IGNORECASE,
@@ -433,6 +478,38 @@ def clean_fragment(text: str) -> str:
     cleaned = re.sub(r"\b(?:with|and|for|to|of|in|on|at)\b$", "", cleaned, flags=re.IGNORECASE)
     cleaned = normalize_text(cleaned).strip(" ,.;:")
     return cleaned
+
+
+def compose_field_names(engine: str) -> list[str]:
+    fields = list(COMPOSE_BASE_FIELDS)
+    if engine == "google_veo":
+        fields.extend(COMPOSE_VEO_FIELDS)
+    if engine.startswith("pippit"):
+        fields.extend(COMPOSE_PIPPIT_FIELDS)
+    return fields
+
+
+def prompt_for_compose_value(
+    field: str,
+    current_value: str,
+    stream: TextIO,
+) -> str:
+    label = COMPOSE_FIELD_LABELS[field]
+    required = field in COMPOSE_REQUIRED_FIELDS
+
+    while True:
+        suffix = " (required)" if required else ""
+        default = f" [{current_value}]" if current_value else ""
+        print(f"{label}{suffix}{default}: ", end="", file=stream, flush=True)
+        response = normalize_text(input())
+        if response == "-":
+            response = ""
+        elif not response:
+            response = current_value
+        if required and not response:
+            print(f"{label} is required.", file=stream)
+            continue
+        return response
 
 
 def prune_overlapping_phrases(values: list[str]) -> list[str]:
@@ -568,6 +645,55 @@ class VideoPromptSystem:
             else:
                 merged[key] = value
         return merged
+
+    def _seed_compose_state(
+        self,
+        prompt: str | None,
+        canonical_engine: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        slots = self.extract_slots("")
+        params: dict[str, Any] = {}
+        if not prompt:
+            return slots, params
+
+        normalized_prompt = normalize_text(prompt)
+        extracted_params, prompt_wo_params = self._extract_param_candidates(
+            normalized_prompt
+        )
+        params = dict(extracted_params)
+        if canonical_engine.startswith("pippit"):
+            extracted_pippit_params, prompt_wo_params = self._extract_pippit_controls(
+                prompt_wo_params
+            )
+            params = self._merge_params(params, extracted_pippit_params)
+        prompt_no_lead, _ = self._remove_conversational_lead(prompt_wo_params)
+        negatives, prompt_wo_negatives = self._extract_negative_requests(prompt_no_lead)
+        slots = self.extract_slots(prompt_wo_negatives)
+
+        if canonical_engine.startswith("pippit"):
+            for key in PIPPIT_SLOT_KEYS:
+                if key in params:
+                    slots[key] = params[key]
+
+        if negatives and self._supports_negative_prompt(
+            self.get_engine_config(canonical_engine)
+        ):
+            params["negative_prompt"] = negatives
+        return slots, params
+
+    @staticmethod
+    def _apply_platform_mode_defaults(
+        canonical_engine: str,
+        params: dict[str, Any],
+    ) -> None:
+        if canonical_engine == "pippit_agent" and "platform_mode" not in params:
+            params["platform_mode"] = "agent"
+        elif canonical_engine == "pippit_lite" and "platform_mode" not in params:
+            params["platform_mode"] = "lite"
+        elif canonical_engine == "pippit_sora2" and "platform_mode" not in params:
+            params["platform_mode"] = "sora_2"
+        elif canonical_engine == "pippit_veo31" and "platform_mode" not in params:
+            params["platform_mode"] = "veo_3_1"
 
     def _extract_negative_requests(self, prompt: str) -> tuple[list[str], str]:
         patterns = [
@@ -1691,6 +1817,63 @@ class VideoPromptSystem:
             },
         }
 
+    def compose(
+        self,
+        engine: str | None = None,
+        prompt: str | None = None,
+        slot_overrides: dict[str, str] | None = None,
+        param_overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        canonical_engine = self.canonical_engine(engine)
+        slots, params = self._seed_compose_state(prompt, canonical_engine)
+
+        for key, value in (slot_overrides or {}).items():
+            if key not in slots:
+                continue
+            if key == "audio":
+                slots[key] = normalize_text(value)
+            else:
+                slots[key] = clean_fragment(value)
+
+        params = self._merge_params(params, param_overrides or {})
+
+        if canonical_engine.startswith("pippit"):
+            for key in PIPPIT_SLOT_KEYS:
+                value = slots.get(key, "")
+                if value:
+                    params[key] = value
+                else:
+                    params.pop(key, None)
+            if params.get("source_urls") and not params.get("input_source"):
+                params["input_source"] = "link"
+            if not params.get("source_urls") and params.get("input_source") == "link":
+                params.pop("input_source", None)
+            self._apply_platform_mode_defaults(canonical_engine, params)
+
+        composed_prompt = self._assemble_for_engine(canonical_engine, slots, [])
+        if canonical_engine != "openai_sora":
+            composed_prompt = normalize_text(composed_prompt)
+        else:
+            composed_prompt = composed_prompt.strip()
+
+        audit_result = self.audit(
+            composed_prompt,
+            canonical_engine,
+            external_params=params,
+        )
+        retained_core = {key: value for key, value in slots.items() if value}
+
+        return {
+            "prompt": composed_prompt,
+            "engine": canonical_engine,
+            "slots": retained_core,
+            "params": params,
+            "audit": {
+                "score": audit_result["score"],
+                "status": audit_result["status"],
+            },
+        }
+
     def describe_flow(self, engine: str | None = None) -> dict[str, Any]:
         canonical_engine = self.canonical_engine(engine)
         engine_config = self.get_engine_config(canonical_engine)
@@ -1725,27 +1908,132 @@ def read_prompt_arg(args: argparse.Namespace) -> str:
     raise SystemExit("Provide either --prompt or --prompt-file.")
 
 
+def read_optional_prompt_arg(args: argparse.Namespace) -> str | None:
+    if args.prompt:
+        return args.prompt
+    if args.prompt_file:
+        return Path(args.prompt_file).read_text(encoding="utf-8")
+    return None
+
+
+def run_compose_interaction(
+    system: VideoPromptSystem,
+    args: argparse.Namespace,
+    stream: TextIO | None = None,
+) -> dict[str, Any]:
+    prompt_stream = stream or sys.stderr
+    canonical_engine = system.canonical_engine(args.engine)
+    seed_prompt = read_optional_prompt_arg(args)
+    slots, params = system._seed_compose_state(seed_prompt, canonical_engine)
+
+    print(
+        f"Compose prompt for engine: {canonical_engine}",
+        file=prompt_stream,
+    )
+    if seed_prompt:
+        print(
+            "Press Enter to keep a detected value. Type '-' to clear an optional field.",
+            file=prompt_stream,
+        )
+    else:
+        print(
+            "Fill the prompt components below. Type '-' to clear an optional field.",
+            file=prompt_stream,
+        )
+
+    for field in compose_field_names(canonical_engine):
+        slots[field] = prompt_for_compose_value(
+            field,
+            str(slots.get(field, "")),
+            prompt_stream,
+        )
+
+    if canonical_engine.startswith("pippit"):
+        source_urls = params.get("source_urls", [])
+        current_source = source_urls[0] if source_urls else ""
+        source_url = prompt_for_compose_value(
+            "source_url",
+            current_source,
+            prompt_stream,
+        )
+        if source_url:
+            params["source_urls"] = [source_url]
+            params["input_source"] = "link"
+        else:
+            params.pop("source_urls", None)
+            if params.get("input_source") == "link":
+                params.pop("input_source", None)
+
+    return system.compose(
+        engine=canonical_engine,
+        slot_overrides={key: str(value) for key, value in slots.items()},
+        param_overrides=params,
+    )
+
+
+def add_prompt_command_args(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument("--prompt", help="Prompt text to analyze.")
+    subparser.add_argument("--prompt-file", help="Path to a file containing the prompt.")
+    subparser.add_argument(
+        "--engine",
+        default="generic",
+        help="Target engine, for example runway, veo, sora, firefly, or luma.",
+    )
+    subparser.add_argument(
+        "--ruleset",
+        default=str(
+            Path(__file__).with_name("video-prompt-auditor-optimizer-ruleset.yaml")
+        ),
+        help="Path to the YAML ruleset.",
+    )
+    subparser.add_argument("--indent", type=int, default=2, help="JSON indentation.")
+    subparser.add_argument(
+        "--output",
+        help="Write the command output to a file instead of stdout.",
+    )
+
+
+def render_cli_output(args: argparse.Namespace, payload: dict[str, Any]) -> str:
+    if args.command == "optimize" and args.format == "prompt":
+        return f"{payload['optimized_prompt']}\n"
+    if args.command == "compose" and args.format == "prompt":
+        return f"{payload['prompt']}\n"
+
+    return f"{json.dumps(payload, indent=args.indent)}\n"
+
+
+def write_cli_output(args: argparse.Namespace, payload: dict[str, Any]) -> None:
+    output_text = render_cli_output(args, payload)
+    if args.output:
+        Path(args.output).write_text(output_text, encoding="utf-8")
+        return
+    sys.stdout.write(output_text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Audit and optimize AI video prompts.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    for command in ("audit", "optimize"):
-        subparser = subparsers.add_parser(command)
-        subparser.add_argument("--prompt", help="Prompt text to analyze.")
-        subparser.add_argument("--prompt-file", help="Path to a file containing the prompt.")
-        subparser.add_argument(
-            "--engine",
-            default="generic",
-            help="Target engine, for example runway, veo, sora, firefly, or luma.",
-        )
-        subparser.add_argument(
-            "--ruleset",
-            default=str(
-                Path(__file__).with_name("video-prompt-auditor-optimizer-ruleset.yaml")
-            ),
-            help="Path to the YAML ruleset.",
-        )
-        subparser.add_argument("--indent", type=int, default=2, help="JSON indentation.")
+    audit_parser = subparsers.add_parser("audit")
+    add_prompt_command_args(audit_parser)
+
+    optimize_parser = subparsers.add_parser("optimize")
+    add_prompt_command_args(optimize_parser)
+    optimize_parser.add_argument(
+        "--format",
+        choices=("prompt", "json"),
+        default="prompt",
+        help="Output a ready-to-use prompt string or the full JSON payload.",
+    )
+
+    compose_parser = subparsers.add_parser("compose")
+    add_prompt_command_args(compose_parser)
+    compose_parser.add_argument(
+        "--format",
+        choices=("prompt", "json"),
+        default="prompt",
+        help="Output the composed prompt string or the full JSON payload.",
+    )
 
     flow_parser = subparsers.add_parser("flow")
     flow_parser.add_argument(
@@ -1761,6 +2049,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the YAML ruleset.",
     )
     flow_parser.add_argument("--indent", type=int, default=2, help="JSON indentation.")
+    flow_parser.add_argument(
+        "--output",
+        help="Write the command output to a file instead of stdout.",
+    )
 
     return parser
 
@@ -1773,17 +2065,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "flow":
             payload = system.describe_flow(args.engine)
+        elif args.command == "compose":
+            payload = run_compose_interaction(system, args)
         else:
             prompt = read_prompt_arg(args)
             if args.command == "audit":
                 payload = system.audit(prompt, args.engine)
             else:
                 payload = system.optimize(prompt, args.engine)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         parser.exit(2, f"{exc}\n")
 
-    json.dump(payload, sys.stdout, indent=args.indent)
-    sys.stdout.write("\n")
+    write_cli_output(args, payload)
     return 0
 
 

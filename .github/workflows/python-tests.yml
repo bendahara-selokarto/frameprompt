@@ -31,7 +31,7 @@ jobs:
         run: python -m pip install -r requirements.txt
 
       - name: Compile sources
-        run: python -m py_compile video_prompt_system.py tests/test_video_prompt_system.py
+        run: python -m py_compile video_prompt_system.py tests/test_video_prompt_system.py tests/test_cli_output.py tests/test_cli_compose.py
 
       - name: Run tests
         run: python -m unittest discover -s tests -v
