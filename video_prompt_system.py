@@ -349,6 +349,28 @@ LANGUAGE_NAMES = [
     "hindi",
 ]
 
+PIPPIT_SLOT_KEYS = [
+    "target_audience",
+    "promo_details",
+    "avatar",
+    "voice",
+    "language",
+    "input_source",
+]
+
+TEMPORAL_ENVIRONMENT_PATTERN = re.compile(
+    r"\b(?:before|after)\s+(?:sunrise|sunset|dawn|dusk|noon|midnight)\b",
+    re.IGNORECASE,
+)
+BEFORE_EVENT_PATTERN = re.compile(
+    r"\bbefore\b(?!\s+(?:sunrise|sunset|dawn|dusk|noon|midnight)\b)",
+    re.IGNORECASE,
+)
+ENVIRONMENT_START_PATTERN = re.compile(
+    r"\b(?:in|at|inside|on|under|beside|near|through|across|against|within|by|along|during|beneath)\b|\b(?:before|after)\s+(?:sunrise|sunset|dawn|dusk|noon|midnight)\b",
+    re.IGNORECASE,
+)
+
 
 def normalize_text(text: str) -> str:
     text = text.replace("\u2018", "'").replace("\u2019", "'")
@@ -451,7 +473,13 @@ class VideoPromptSystem:
         if not engine:
             return "generic"
         normalized = engine.strip().lower()
-        return self.engine_aliases.get(normalized, "generic")
+        if not normalized:
+            return "generic"
+        canonical = self.engine_aliases.get(normalized)
+        if canonical:
+            return canonical
+        valid = ", ".join(sorted(self.engine_aliases))
+        raise ValueError(f"Unknown engine '{engine}'. Valid engines: {valid}")
 
     def get_engine_config(self, engine: str) -> dict[str, Any]:
         return self.ruleset["engines"][engine]
@@ -518,8 +546,6 @@ class VideoPromptSystem:
                 params["input_source"] = "media"
             elif re.search(r"\b(?:document|pdf|doc|script)\b", lower):
                 params["input_source"] = "document"
-            else:
-                params["input_source"] = "text"
 
         if "language" not in params:
             for language in LANGUAGE_NAMES:
@@ -575,6 +601,10 @@ class VideoPromptSystem:
                 value = clean_fragment(match.group(0))
                 if count_words(value) >= 2:
                     matches.append(value)
+        for match in TEMPORAL_ENVIRONMENT_PATTERN.finditer(text):
+            value = clean_fragment(match.group(0))
+            if value:
+                matches.append(value)
         matches.extend(find_terms(text, TIME_ENVIRONMENT_TERMS))
         return list_to_text(prune_overlapping_phrases(matches))
 
@@ -603,21 +633,58 @@ class VideoPromptSystem:
             words = split_sentences(working)[0].split()
             subject = clean_fragment(" ".join(words[:4]))
 
-        env_start = re.search(
-            r"\b(?:in|at|inside|on|under|beside|near|through|across|against|within|by|along|during|beneath)\b",
-            remainder,
-            re.IGNORECASE,
-        )
+        env_start = ENVIRONMENT_START_PATTERN.search(remainder)
         if env_start:
             action = clean_fragment(remainder[: env_start.start()])
         else:
             action = clean_fragment(remainder)
         return subject, action
 
+    @staticmethod
+    def _prune_camera_overlap(
+        camera_shot: list[str], camera_motion: list[str]
+    ) -> tuple[list[str], list[str]]:
+        if not camera_shot or not camera_motion:
+            return camera_shot, camera_motion
+
+        pruned_motion: list[str] = []
+        lowered_shots = [shot.lower() for shot in camera_shot]
+        for motion in camera_motion:
+            motion_pattern = re.compile(rf"\b{re.escape(motion.lower())}\b")
+            if any(motion_pattern.search(shot) for shot in lowered_shots):
+                continue
+            pruned_motion.append(motion)
+        return camera_shot, pruned_motion
+
+    def _extract_temporal_markers(self, text: str) -> list[str]:
+        lower = text.lower()
+        temporal_markers: list[str] = []
+        for term in self.ruleset["global_lexical_signals"]["multi_event_markers"]:
+            if term == "before":
+                if BEFORE_EVENT_PATTERN.search(lower):
+                    temporal_markers.append(term)
+                continue
+            if term in lower:
+                temporal_markers.append(term)
+        return temporal_markers
+
+    def _count_multi_event_markers(self, text: str) -> int:
+        lower = text.lower()
+        total = 0
+        for term in self.ruleset["global_lexical_signals"]["multi_event_markers"]:
+            if term == "before":
+                total += len(BEFORE_EVENT_PATTERN.findall(lower))
+                continue
+            total += lower.count(term)
+        return total
+
     def extract_slots(self, prompt: str) -> dict[str, Any]:
         normalized = normalize_text(prompt)
         camera_shot = find_terms(normalized, CAMERA_SHOT_TERMS)
         camera_motion = find_terms(normalized, CAMERA_MOTION_TERMS)
+        camera_shot, camera_motion = self._prune_camera_overlap(
+            camera_shot, camera_motion
+        )
         style = find_terms(normalized, STYLE_TERMS)
         lighting = find_terms(normalized, LIGHTING_TERMS)
         stripped = strip_phrases(normalized, camera_shot + camera_motion + style + lighting)
@@ -630,10 +697,7 @@ class VideoPromptSystem:
             if re.search(rf"\b{re.escape(term)}\b", normalized, re.IGNORECASE):
                 environment_motion_matches.append(term)
 
-        temporal_markers = []
-        for term in self.ruleset["global_lexical_signals"]["multi_event_markers"]:
-            if term in normalized.lower():
-                temporal_markers.append(term)
+        temporal_markers = self._extract_temporal_markers(normalized)
 
         audio = ""
         if re.search(
@@ -838,12 +902,12 @@ class VideoPromptSystem:
             return 4
         return 5
 
-    def _score_parameter_hygiene(self, params: dict[str, Any]) -> int:
-        if not params:
+    def _score_parameter_hygiene(self, leaked_params: dict[str, Any]) -> int:
+        if not leaked_params:
             return 5
-        if len(params) >= 4:
+        if len(leaked_params) >= 4:
             return 1
-        if len(params) >= 2:
+        if len(leaked_params) >= 2:
             return 2
         return 3
 
@@ -885,7 +949,8 @@ class VideoPromptSystem:
         self,
         prompt: str,
         slots: dict[str, Any],
-        params: dict[str, Any],
+        leaked_params: dict[str, Any],
+        effective_params: dict[str, Any],
         negatives: list[str],
         engine: str,
         engine_config: dict[str, Any],
@@ -894,7 +959,9 @@ class VideoPromptSystem:
             "subject_clarity": self._score_subject_clarity(slots["subject"]),
             "action_clarity": self._score_action_clarity(slots["action"], prompt),
             "environment_context": self._score_environment(slots["environment"]),
-            "durational_fit": self._score_durational_fit(prompt, slots["action"], params),
+            "durational_fit": self._score_durational_fit(
+                prompt, slots["action"], effective_params
+            ),
             "camera_definition": self._score_camera(
                 slots["camera_shot"], slots["camera_motion"]
             ),
@@ -908,9 +975,9 @@ class VideoPromptSystem:
                 slots["lighting"], slots["environment"]
             ),
             "internal_consistency": self._score_internal_consistency(prompt, slots),
-            "parameter_hygiene": self._score_parameter_hygiene(params),
+            "parameter_hygiene": self._score_parameter_hygiene(leaked_params),
             "engine_fit": self._score_engine_fit(
-                engine, engine_config, prompt, negatives, params
+                engine, engine_config, prompt, negatives, effective_params
             ),
         }
 
@@ -924,7 +991,8 @@ class VideoPromptSystem:
         self,
         prompt: str,
         slots: dict[str, Any],
-        params: dict[str, Any],
+        leaked_params: dict[str, Any],
+        effective_params: dict[str, Any],
         negatives: list[str],
         engine: str,
         engine_config: dict[str, Any],
@@ -932,10 +1000,7 @@ class VideoPromptSystem:
     ) -> list[dict[str, Any]]:
         penalties: list[dict[str, Any]] = []
         lower = prompt.lower()
-        event_markers = sum(
-            lower.count(term)
-            for term in self.ruleset["global_lexical_signals"]["multi_event_markers"]
-        )
+        event_markers = self._count_multi_event_markers(prompt)
         action_count = len(
             re.findall(r"\b(?:" + "|".join(map(re.escape, ACTION_VERBS)) + r")\b", lower)
         )
@@ -997,7 +1062,7 @@ class VideoPromptSystem:
                 4,
                 "The prompt is overly dense and likely over-constrained.",
             )
-        if params:
+        if leaked_params:
             add_penalty(
                 "parameter_leakage",
                 4,
@@ -1049,7 +1114,8 @@ class VideoPromptSystem:
                 term in lower for term in ["product", "promo", "campaign", "shop", "launch", "sale"]
             )
             if marketing_signal and not (
-                params.get("target_audience") or params.get("promo_details")
+                effective_params.get("target_audience")
+                or effective_params.get("promo_details")
             ):
                 add_penalty(
                     "pippit_metadata_missing",
@@ -1190,26 +1256,33 @@ class VideoPromptSystem:
             return "move_params_out_of_prompt"
         return "polish_and_compress"
 
-    def audit(self, prompt: str, engine: str | None = None) -> dict[str, Any]:
+    def audit(
+        self,
+        prompt: str,
+        engine: str | None = None,
+        external_params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         canonical_engine = self.canonical_engine(engine)
         engine_config = self.get_engine_config(canonical_engine)
         normalized_prompt = normalize_text(prompt)
-        param_candidates, prompt_wo_params = self._extract_param_candidates(
+        leaked_params, prompt_wo_params = self._extract_param_candidates(
             normalized_prompt
         )
         if canonical_engine.startswith("pippit"):
             pippit_params, prompt_wo_params = self._extract_pippit_controls(prompt_wo_params)
-            param_candidates = self._merge_params(param_candidates, pippit_params)
+            leaked_params = self._merge_params(leaked_params, pippit_params)
         negatives, prompt_wo_negatives = self._extract_negative_requests(prompt_wo_params)
+        effective_params = self._merge_params(leaked_params, external_params or {})
         slots = self.extract_slots(prompt_wo_negatives)
         if canonical_engine.startswith("pippit"):
-            for key in ["target_audience", "promo_details", "avatar", "voice", "language", "input_source"]:
-                if key in param_candidates:
-                    slots[key] = param_candidates[key]
+            for key in PIPPIT_SLOT_KEYS:
+                if key in effective_params:
+                    slots[key] = effective_params[key]
         dimension_scores = self._dimension_scores(
             prompt_wo_negatives,
             slots,
-            param_candidates,
+            leaked_params,
+            effective_params,
             negatives,
             canonical_engine,
             engine_config,
@@ -1217,14 +1290,15 @@ class VideoPromptSystem:
         penalties = self._detect_penalties(
             normalized_prompt,
             slots,
-            param_candidates,
+            leaked_params,
+            effective_params,
             negatives,
             canonical_engine,
             engine_config,
             dimension_scores,
         )
         bonuses = self._detect_bonuses(
-            slots, canonical_engine, param_candidates, negatives
+            slots, canonical_engine, effective_params, negatives
         )
 
         weights = self._weights_for_engine(canonical_engine)
@@ -1276,7 +1350,7 @@ class VideoPromptSystem:
             "priority_fixes": self._priority_fixes(dimension_scores, penalties),
             "rewrite_strategy": self._rewrite_strategy(dimension_scores, penalties),
             "normalized_prompt": prompt_wo_negatives,
-            "param_candidates": param_candidates,
+            "param_candidates": leaked_params,
             "negative_candidates": negatives,
             "slots": slots,
         }
@@ -1301,7 +1375,7 @@ class VideoPromptSystem:
 
     def _split_into_candidate_shots(self, prompt: str) -> list[str]:
         split_pattern = re.compile(
-            r"\b(?:then|after that|meanwhile|finally|before|suddenly)\b",
+            r"\b(?:then|after that|meanwhile|finally|suddenly)\b",
             re.IGNORECASE,
         )
         parts = [
@@ -1356,11 +1430,7 @@ class VideoPromptSystem:
         if slots["environment"]:
             environment = slots["environment"]
             if sentence:
-                if re.match(
-                    r"^(in|at|inside|on|under|beside|near|through|across|against|within|by|along|during|beneath)\b",
-                    environment,
-                    re.IGNORECASE,
-                ):
+                if ENVIRONMENT_START_PATTERN.match(environment):
                     sentence = f"{sentence} {environment}"
                 else:
                     sentence = f"{sentence} in {environment}"
@@ -1449,15 +1519,21 @@ class VideoPromptSystem:
         canonical_engine = self.canonical_engine(engine)
         engine_config = self.get_engine_config(canonical_engine)
         normalized_prompt = normalize_text(prompt)
-        params, prompt_wo_params = self._extract_param_candidates(normalized_prompt)
+        extracted_prompt_params, prompt_wo_params = self._extract_param_candidates(
+            normalized_prompt
+        )
+        params = dict(extracted_prompt_params)
+        extracted_pippit_params: dict[str, Any] = {}
         if canonical_engine.startswith("pippit"):
-            pippit_params, prompt_wo_params = self._extract_pippit_controls(prompt_wo_params)
-            params = self._merge_params(params, pippit_params)
+            extracted_pippit_params, prompt_wo_params = self._extract_pippit_controls(
+                prompt_wo_params
+            )
+            params = self._merge_params(params, extracted_pippit_params)
         prompt_no_lead, removed_text = self._remove_conversational_lead(prompt_wo_params)
         negatives, prompt_wo_negatives = self._extract_negative_requests(prompt_no_lead)
         slots = self.extract_slots(prompt_wo_negatives)
         if canonical_engine.startswith("pippit"):
-            for key in ["target_audience", "promo_details", "avatar", "voice", "language", "input_source"]:
+            for key in PIPPIT_SLOT_KEYS:
                 if key in params:
                     slots[key] = params[key]
         warnings: list[str] = []
@@ -1465,9 +1541,9 @@ class VideoPromptSystem:
 
         if removed_text:
             applied_rules.append("remove_politeness")
-        if params:
+        if extracted_prompt_params or extracted_pippit_params:
             applied_rules.append("externalize_params")
-        if canonical_engine.startswith("pippit"):
+        if extracted_pippit_params:
             applied_rules.append("externalize_pippit_controls")
         if negatives:
             applied_rules.append("normalize_negatives")
@@ -1486,21 +1562,28 @@ class VideoPromptSystem:
         strategy = audit_before["rewrite_strategy"]
 
         if audit_before["dimension_scores"]["subject_clarity"] <= 2:
-            applied_rules.append("strengthen_subject")
+            if slots["subject"]:
+                warnings.append(
+                    "Subject remains weakly anchored after optimization."
+                )
         if audit_before["dimension_scores"]["action_clarity"] <= 2:
-            applied_rules.append("strengthen_action")
+            if slots["action"]:
+                warnings.append(
+                    "Action remains generic or lightly specified after optimization."
+                )
         if (
             audit_before["dimension_scores"]["environment_context"] <= 2
             and not slots["environment"]
         ):
-            applied_rules.append("add_environment")
+            warnings.append("Environment remains under-specified after optimization.")
         if (
             audit_before["dimension_scores"]["camera_definition"] <= 2
             and not slots["camera_shot"]
         ):
-            applied_rules.append("add_camera")
+            warnings.append("Camera framing remains unspecified after optimization.")
         if audit_before["dimension_scores"]["motion_definition"] <= 2:
-            applied_rules.append("separate_motion_layers")
+            if not slots["camera_motion"]:
+                warnings.append("Motion layering remains under-specified after optimization.")
         if (
             audit_before["dimension_scores"]["style_definition"] <= 2
             and slots["style"].lower() == "cinematic"
@@ -1537,7 +1620,7 @@ class VideoPromptSystem:
             optimized_prompt = normalize_text(optimized_prompt)
         else:
             optimized_prompt = optimized_prompt.strip()
-        audit_after = self.audit(optimized_prompt, canonical_engine)
+        audit_after = self.audit(optimized_prompt, canonical_engine, external_params=params)
 
         retained_core = {
             key: value
@@ -1687,14 +1770,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     system = VideoPromptSystem(Path(args.ruleset))
 
-    if args.command == "flow":
-        payload = system.describe_flow(args.engine)
-    else:
-        prompt = read_prompt_arg(args)
-        if args.command == "audit":
-            payload = system.audit(prompt, args.engine)
+    try:
+        if args.command == "flow":
+            payload = system.describe_flow(args.engine)
         else:
-            payload = system.optimize(prompt, args.engine)
+            prompt = read_prompt_arg(args)
+            if args.command == "audit":
+                payload = system.audit(prompt, args.engine)
+            else:
+                payload = system.optimize(prompt, args.engine)
+    except ValueError as exc:
+        parser.exit(2, f"{exc}\n")
 
     json.dump(payload, sys.stdout, indent=args.indent)
     sys.stdout.write("\n")
