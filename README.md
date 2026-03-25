@@ -36,6 +36,10 @@ Pippit note:
   scoring model and thresholds
 - `video-prompt-system-flow.md`
   concise architecture and actor flow
+- `.github/workflows/python-tests.yml`
+  GitHub Actions validation pipeline for syntax and unit tests
+- `docs/pipeline.md`
+  human-readable CI pipeline documentation and local parity commands
 - `AGENT.md`
   operational guidance for Codex and other agents working in this repository
 
@@ -113,11 +117,31 @@ python video_prompt_system.py audit --engine sora --prompt-file prompt.txt
 
 ## Verification
 
-Run tests:
+Run the same checks used by CI:
 
 ```bash
+python -m py_compile video_prompt_system.py tests/test_video_prompt_system.py
 python -m unittest discover -s tests -v
 ```
+
+## CI Pipeline
+
+The validation workflow lives at `.github/workflows/python-tests.yml`.
+
+It runs on:
+
+- `push`
+- `pull_request`
+- `workflow_dispatch`
+
+Current CI behavior:
+
+- tests Python `3.12` and `3.13`
+- installs dependencies from `requirements.txt`
+- compiles the main module and test module with `py_compile`
+- runs the unit suite with `unittest`
+
+Pipeline details and local parity guidance are documented in [docs/pipeline.md](docs/pipeline.md).
 
 ## Notes
 
